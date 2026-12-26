@@ -9,7 +9,6 @@ module
 
 public import CslibFrontier.Init
 public import CslibFrontier.Languages.LambdaCalculus.HindleyMilner.Pool
-public import CslibFrontier.Languages.LambdaCalculus.HindleyMilner.Trim
 public import Mathlib.Logic.Equiv.Basic
 
 /-!
@@ -22,8 +21,7 @@ available. The initial slot with no arrows admits every monotype.
 
 ## Main results
 
-* `Slot.save_iff` preserves the type family of a solved graph with a generic
-  valuation whenever the reachable part fits.
+* `Slot.save_iff` preserves every root instance of a signature that fits.
 * `Slot.save_edges` specifies the stored descriptors, including the root swap.
 -/
 
@@ -86,21 +84,20 @@ theorem reroot_iff (r : Fin (b + 1)) (edges : Arrows (b + 1)) :
     · dsimp only [Function.comp_apply]
       simpa only [Equiv.symm_swap, Equiv.swap_apply_right] using! val
 
-/-- Retain the live descriptors and place them at the start of the slot. -/
-def save (s : Signature) (fits : s.trim.size ≤ b + 1) : Slot b :=
-  let t := s.trim.pad fits
+/-- Store a signature that fits, padding unused rows and moving its root to zero. -/
+def save (s : Signature) (fits : s.size ≤ b + 1) : Slot b :=
+  let t := s.pad fits
   reroot t.root t.edges
 
-theorem save_iff {s : Signature} (fits : s.trim.size ≤ b + 1)
-    {τ : Fin s.size → Mono Base (Fin s.size)} (gen : s.edges.Generic τ) :
-    (save s fits).signature.Admits a ↔ s.Admits a := by
-  exact (reroot_iff (b := b) (s.trim.pad fits).root (s.trim.pad fits).edges).trans
-    ((Signature.pad_admits_iff fits).trans (Signature.trim_admits_iff gen))
+theorem save_iff {s : Signature} (fits : s.size ≤ b + 1) :
+    (save s fits).signature.Admits a ↔ s.Admits a :=
+  (reroot_iff (b := b) (s.pad fits).root (s.pad fits).edges).trans
+    (Signature.pad_admits_iff fits)
 
-theorem save_edges {s : Signature} (fits : s.trim.size ≤ b + 1) (i : Fin (b + 1)) :
+theorem save_edges {s : Signature} (fits : s.size ≤ b + 1) (i : Fin (b + 1)) :
     (save s fits).edges i =
-      let swap := Equiv.swap (s.trim.root.castLE fits) 0
-      ((s.trim.pad fits).edges (swap i)).map (Prod.map swap swap) := by
+      let swap := Equiv.swap (s.root.castLE fits) 0
+      ((s.pad fits).edges (swap i)).map (Prod.map swap swap) := by
   simp only [save, reroot, Equiv.symm_swap, Signature.pad]
 
 end Slot

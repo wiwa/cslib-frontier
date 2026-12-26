@@ -42,8 +42,8 @@ private def identityShape (s : Signature) : Bool :=
 private def placed : Bool :=
   let rs : List Region := [.abs (.bvar 0), .app (.fvar 0) (.fvar 0)]
   let saved := RoundTable.savedTable 1 (fun _ : Fin 1 => padded)
-  let rows := RoundTable.batchRows 1 rs saved
-  match List.ofFn rows with
+  let rows := RoundTable.batchRows 1 rs (RoundTable.slotAt saved)
+  match rows.toList with
   | [.abs body, .bound param, .arrow a b, .bound x, .arrow c d, .bound y,
       .app fn arg, .bound left, .bound right] =>
     body.val == 1 && param.val == 0 &&

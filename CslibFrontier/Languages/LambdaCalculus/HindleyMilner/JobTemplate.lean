@@ -21,8 +21,6 @@ reusable when replacing every descriptor in the input prefix.
 
 * `RoundTable.template_spec` resolves the syntax with blank input slots.
 * `RoundTable.refresh_spec` preserves that layout for any new snapshot.
-* `RoundTable.refresh_use` identifies every use with a copy of the slot
-  at the corresponding dependency.
 -/
 
 public section
@@ -78,11 +76,11 @@ theorem template_root (b : ℕ) (ok : Region.Scoped 0 k r) :
   exact Fin.ext (Nat.eq_of_mul_eq_mul_left (by decide : 0 < 2) pos)
 
 /-- Replace just the prefix with the caller's independent instances. -/
-@[expose] def refresh (table : ℕ → Slot b) (r : Region) : ResolvedLayout.Input (size b r) where
-  rows := Fin.addCases
-    ((inputs table r).edges.row (Fin.castAdd (Region.term 0 0 r).nodeCount))
-    (fun i => (template b r).rows (i.natAdd (copies b r)))
-  root := (template b r).root
+@[expose] def refresh (table : ℕ → Slot b) (r : Region) : ResolvedLayout.Input (size b r) :=
+  let tmpl := template b r
+  let start := copies b r
+  let graph := (inputs table r).edges.row (Fin.castAdd (Region.term 0 0 r).nodeCount)
+  ⟨Fin.addCases (m := start) graph (fun i => tmpl.rows (i.natAdd start)), tmpl.root⟩
 
 theorem refresh_term (table : ℕ → Slot b) (i : Fin (Region.term 0 0 r).nodeCount) :
     (refresh table r).rows (i.natAdd (copies b r)) =
@@ -101,31 +99,6 @@ theorem refresh_spec (table : ℕ → Slot b) (ok : Region.Scoped 0 k r) :
   refine ⟨src, pre.trans blank.preorder, fun i => ?_⟩
   dsimp only [refresh]
   erw [Fin.addCases_left i]
-  rfl
-
-/-- Relative row of the `i`-th descriptor at use `j`. -/
-@[expose] def atUse (j : Fin r.reads.length) (i : Fin (b + 1)) : Fin (size b r) :=
-  (finProdFinEquiv (j, i)).castAdd (Region.term 0 0 r).nodeCount
-
-theorem atUse_val (j : Fin r.reads.length) (i : Fin (b + 1)) :
-    (atUse (r := r) j i).val = (b + 1) * j.val + i.val := by
-  change i.val + (b + 1) * j.val = _
-  omega
-
-theorem refresh_use (table : ℕ → Slot b) (j : Fin r.reads.length) (i : Fin (b + 1)) :
-    (refresh table r).rows (atUse j i) =
-      (table (r.reads.get j)).edges.row (atUse j) i := by
-  have eq : (refresh table r).rows (atUse j i) =
-      (inputs table r).edges.row (Fin.castAdd (Region.term 0 0 r).nodeCount)
-        (finProdFinEquiv (j, i)) := by
-    dsimp only [refresh, atUse]
-    erw [Fin.addCases_left]
-    rfl
-  erw [eq, Arrows.row, Arrows.row]
-  simp only [inputs, Pool.uniform, Equiv.symm_apply_apply]
-  cases (table (r.reads.get j)).edges i with
-  | none => rfl
-  | some ab => cases ab; rfl
 
 end RoundTable
 

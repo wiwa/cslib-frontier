@@ -9,13 +9,13 @@ module
 
 public import CslibFrontier.Init
 public import CslibFrontier.Languages.LambdaCalculus.HindleyMilner.Signature
+import CslibFrontier.Algorithms.Reachability.WorklistBFS
 
 /-!
 # Retaining only the reachable part of a signature
 
-Start with the root and repeatedly include both children of every marked
-arrow. A strict increase in the size of the marked set can occur fewer
-times than there are descriptors. Retain just the final marks and redirect
+Follow ordered arrow descriptors with the worklist search, starting at the
+root. Retain the marked entries in their original order and redirect both
 child indices. The characterization of instances uses only local equations.
 
 ## Main results
@@ -51,75 +51,34 @@ private def children (i : Fin s.size) : List (Fin s.size) :=
   | none => []
   | some (j, k) => [j, k]
 
-private def grow (xs : List (Fin s.size)) := (xs ++ xs.flatMap s.children).dedup
+/-- One bit per descriptor. A worklist follows each reachable arrow once,
+including in graphs with cycles or shared children. -/
+def mask : Vector Bool s.size :=
+  let seen := Reachability.worklistBFS s.children s.size [s.root] [s.root]
+  Vector.ofFn fun i => seen.contains i
 
-private theorem mem_grow {i : Fin s.size} {xs : List (Fin s.size)} :
-    i ∈ s.grow xs ↔ i ∈ xs ∨ ∃ j ∈ xs, i ∈ s.children j := by
-  simp [grow]
-
-private theorem stable (xs : List (Fin s.size)) (nodup : xs.Nodup)
-    (h : (s.grow xs).length ≤ xs.length) :
-    ∀ i ∈ xs, ∀ j ∈ s.children i, j ∈ xs := by
-  have sub : xs ⊆ s.grow xs := fun _ hi => (s.mem_grow).mpr (.inl hi)
-  intro i hi j hj
-  by_contra outside
-  have inc : j :: xs ⊆ s.grow xs :=
-    List.cons_subset.mpr ⟨s.mem_grow.mpr (.inr ⟨_, hi, hj⟩), sub⟩
-  have good : (j :: xs).Nodup := List.nodup_cons.mpr ⟨outside, nodup⟩
-  have := good.length_le_of_subset inc
-  simp only [List.length_cons] at this
-  omega
-
-private def visit (xs : List (Fin s.size)) : ℕ → List (Fin s.size)
-  | 0 => xs
-  | n + 1 =>
-    let ys := s.grow xs
-    if ys.length ≤ xs.length then xs else visit ys n
-
-private theorem complete (xs : List (Fin s.size)) (uniq : xs.Nodup)
-    (root : s.root ∈ xs) (sound : ∀ i ∈ xs, s.Reachable i)
-    (n : ℕ) (room : s.size ≤ n + xs.length) :
-    let ys := s.visit xs n
-    ys.Nodup ∧ s.root ∈ ys ∧ (∀ i ∈ ys, s.Reachable i) ∧
-      ∀ i ∈ ys, ∀ j ∈ s.children i, j ∈ ys := by
-  induction n generalizing xs with
-  | zero =>
-    have upper : (s.grow xs).length ≤ s.size := by
-      simpa only [List.length_finRange] using
-        (show (s.grow xs).Nodup from List.nodup_dedup _).length_le_of_subset
-          (l₂ := List.finRange s.size) (fun _ _ => List.mem_finRange _)
-    exact ⟨uniq, root, sound, s.stable xs uniq (by omega)⟩
-  | succ n ih =>
-    simp only [visit]
-    split
-    · exact ⟨uniq, root, sound, s.stable xs uniq (by assumption)⟩
-    · refine ih (s.grow xs) (List.nodup_dedup _) (s.mem_grow.mpr (.inl root)) ?_ (by omega)
-      · intro i hi
-        rcases s.mem_grow.mp hi with h | ⟨j, hj, h⟩
-        · exact sound i h
-        cases eq : s.edges j with
-        | none => simp [children, eq] at h
-        | some pair =>
-          obtain ⟨a, b⟩ := pair
-          exact .child (sound j hj) eq (by simpa [children, eq] using h)
-
-/-- Boolean representation of the set visited from the root. -/
-def mask : Fin s.size → Bool :=
-  let xs := s.visit [s.root] s.size
-  fun i => xs.contains i
-
-theorem mask_iff (i : Fin s.size) : s.mask i ↔ s.Reachable i := by
-  rw [mask, List.contains_iff_mem]
-  obtain ⟨_, root, sound, closed⟩ := s.complete [s.root] (by simp) (by simp)
-    (by simp [Reachable.root]) s.size (by omega)
-  refine ⟨sound i, fun h => ?_⟩
-  induction h with
-  | root => exact root
-  | child _ eq member ih =>
-    exact closed _ ih _ (by simpa [children, eq] using member)
+theorem mask_iff (i : Fin s.size) : s.mask.get i ↔ s.Reachable i := by
+  change s.mask[i.val] = true ↔ _
+  rw [mask, Vector.getElem_ofFn, List.contains_iff_mem]
+  refine Iff.trans (b := Relation.ReflTransGen (fun x y => y ∈ s.children x) s.root i) ?_ ?_
+  · simpa using Reachability.mem_worklistBFS_iff s.children [s.root]
+      (fuel := s.size) (by simp) i
+  constructor
+  · intro h
+    induction h with
+    | refl => exact .root
+    | tail _ edge ih =>
+      simp only [children] at edge
+      split at edge
+      · contradiction
+      · exact .child ih (by assumption) (by simpa using edge)
+  · intro h
+    induction h with
+    | root => exact .refl
+    | child _ eq member ih => exact ih.tail (by simpa [children, eq] using member)
 
 /-- Preserve original order. The compact address is the number of earlier marks. -/
-@[expose] def visible := (List.finRange s.size).filter s.mask
+@[expose] def visible := (List.finRange s.size).filter s.mask.get
 
 theorem visible_iff (i : Fin s.size) : i ∈ s.visible ↔ s.Reachable i := by
   simp [visible, mask_iff]
@@ -141,19 +100,12 @@ private theorem back (i : Fin s.size) (hi : s.Reachable i) :
   rw [renumber, index, dite_eq_left ((s.visible_iff _).mpr hi)]
   exact List.idxOf_get _
 
-private def pack {α : Type} {n : ℕ} (f : Fin n → α) : Fin n → α :=
-  let data := Array.ofFn f
-  fun i => data[i.val]'(by simp [data])
-
-private theorem pack_eq {α : Type} {n : ℕ} (f : Fin n → α) : pack f = f := by
-  funext i
-  simp [pack]
-
-/-- The compact table has precisely one entry for each reachable descriptor. -/
+/-- Store just the reachable descriptors, with both children reindexed. -/
 def trim : Signature :=
   let xs := s.visible
   let addr := s.index xs s.kept
-  ⟨xs.length, addr s.root, pack fun i => (s.edges (xs.get i)).map (Prod.map addr addr)⟩
+  let data := Array.ofFn fun i => (s.edges (xs.get i)).map (Prod.map addr addr)
+  ⟨xs.length, addr s.root, fun i => data[i.val]'(by simp [data])⟩
 
 theorem trim_size_eq : s.trim.size = s.visible.length := by unfold trim; rfl
 
@@ -169,14 +121,15 @@ theorem origin_root : s.origin s.trim.root = s.root := s.back _ .root
 theorem origin_edges (i : Fin s.trim.size) :
     (s.trim.edges i).map (Prod.map s.origin s.origin) = s.edges (s.origin i) := by
   change (s.trim.edges i).map (Prod.map s.visible.get s.visible.get) = s.edges (s.visible.get i)
-  simp only [trim, pack_eq]
-  have hi := (s.visible_iff _).mp (List.get_mem _ i)
-  cases eq : s.edges (s.visible.get i) with
+  obtain ⟨i, hi⟩ := i
+  simp only [trim, Array.getElem_ofFn]
+  have live := (s.visible_iff _).mp (List.get_mem _ ⟨i, hi⟩)
+  cases eq : s.edges (s.visible.get ⟨i, hi⟩) with
   | none => rfl
   | some pair =>
     obtain ⟨a, b⟩ := pair
-    exact congrArg some (Prod.ext (s.back a (.child hi eq (.inl rfl)))
-      (s.back b (.child hi eq (.inr rfl))))
+    exact congrArg some (Prod.ext (s.back a (.child live eq (.inl rfl)))
+      (s.back b (.child live eq (.inr rfl))))
 
 theorem reachable_iff (i : Fin s.size) : s.Reachable i ↔ ∃ j, s.origin j = i := by
   refine ⟨fun h => ⟨s.renumber i, s.back i h⟩, ?_⟩

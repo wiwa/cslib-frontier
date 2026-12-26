@@ -111,53 +111,56 @@ structure Input (n : ℕ) where
   /-- The row of the term's root. -/
   root : Fin n
 
-/-- Fill the designated rows in preorder. Return the root and the updated
-table, or fail if the indices cannot be resolved. No type information is used. -/
-def resolve (scope : List (Fin n)) :
-    Term Var → List (Fin n) → (Fin n → ScopedRow n) → Option (Input n)
-  | .bvar i, r :: _, initial => do
+private abbrev Rows (n : ℕ) := Vector (ScopedRow n) n
+
+/-- Consume one address per node. Returning the unused addresses lets the
+argument start exactly where the function stopped, without counting nodes. -/
+private def fill (scope : List (Fin n)) :
+    Term Var → List (Fin n) → Rows n → Option (Rows n × Fin n × List (Fin n))
+  | .bvar i, r :: rest, rows => do
     let owner ← scope[i]?
-    return ⟨Function.update initial r (.bound owner), r⟩
-  | .abs body, r :: rest, initial => do
-    let ⟨table, i⟩ ← resolve (r :: scope) body rest initial
-    return ⟨Function.update table r (.abs i), r⟩
-  | .app f a, r :: rest, initial => do
-    let ⟨first, i⟩ ← resolve scope f (rest.take f.nodeCount) initial
-    let ⟨last, j⟩ ← resolve scope a (rest.drop f.nodeCount) first
-    return ⟨Function.update last r (.app i j), r⟩
+    return (rows.set r (.bound owner), r, rest)
+  | .abs body, r :: rest, rows => do
+    let (table, i, tail) ← fill (r :: scope) body rest rows
+    return (table.set r (.abs i), r, tail)
+  | .app f a, r :: rest, rows => do
+    let (first, i, mid) ← fill scope f rest rows
+    let (last, j, tail) ← fill scope a mid first
+    return (last.set r (.app i j), r, tail)
   | _, _, _ => none
 
-/-- The resolver succeeds on any well-scoped fragment with enough distinct
-row indices and preserves the table at all other addresses. -/
-theorem resolve_spec [DecidableEq Var] (free : t.fv = ∅) (closedAt : t.LcAt scope.length)
+private theorem other_row {rows : Rows n} {r i : Fin n} {v : ScopedRow n} (h : i ≠ r) :
+    (rows.set r v).get i = rows.get i :=
+  Vector.getElem_set_ne r.isLt i.isLt (Fin.val_ne_of_ne h.symm)
+
+private theorem fill_spec [DecidableEq Var] (free : t.fv = ∅) (closedAt : t.LcAt scope.length)
     (places : List (Fin n)) (unique : places.Nodup) (size : places.length = Term.nodeCount t)
-    (initial : Fin n → ScopedRow n) :
-    ∃ (out : Fin n → ScopedRow n) (root : Fin n) (view : ResolvedLayout out scope root t),
-      resolve scope t places initial = some ⟨out, root⟩ ∧
-        view.preorder = places ∧ ∀ i ∉ places, out i = initial i := by
-  induction t generalizing scope places initial with
+    (tail : List (Fin n)) (initial : Rows n) :
+    ∃ (out : Rows n) (root : Fin n) (view : ResolvedLayout out.get scope root t),
+      fill scope t (places ++ tail) initial = some (out, root, tail) ∧
+        view.preorder = places ∧ ∀ i ∉ places, out.get i = initial.get i := by
+  induction t generalizing scope places tail initial with
   | fvar x => simp at free
   | bvar i =>
     obtain ⟨r, rfl⟩ := List.length_eq_one_iff.mp size
     have hi : i < scope.length := by simpa using closedAt
-    let out := Function.update initial r (.bound scope[i])
-    refine ⟨out, r, .bound (List.getElem?_eq_getElem hi) (Function.update_self ..), ?_, rfl, ?_⟩
-    · simp [resolve, List.getElem?_eq_getElem hi, out]
-    intro j hj
-    exact Function.update_of_ne (by simpa using hj) _ _
+    let out := initial.set r (.bound scope[i])
+    refine ⟨out, r, .bound (List.getElem?_eq_getElem hi) (Vector.getElem_set_self r.isLt),
+      by simp [fill, List.getElem?_eq_getElem hi, out], rfl, ?_⟩
+    exact fun j hj => other_row (by simpa using hj)
   | abs body ih =>
     obtain ⟨r, rest, rfl, length⟩ := List.length_eq_succ_iff.mp size
     obtain ⟨outside, distinct⟩ := List.nodup_cons.mp unique
     obtain ⟨table, child, view, ran, pre, keep⟩ := ih (scope := r :: scope) free closedAt rest
-      distinct length initial
-    let out := Function.update table r (.abs child)
-    obtain ⟨updated, eq⟩ := replace (other := out) view (fun j hj =>
-      Function.update_of_ne (fun h : j = r => outside (h ▸ pre ▸ hj)) _ _)
-    refine ⟨out, r, .abs (Function.update_self ..) updated,
-      by simp [resolve, ran, out], by rw [preorder, eq, pre], ?_⟩
+      distinct length tail initial
+    let out := table.set r (.abs child)
+    obtain ⟨updated, eq⟩ := replace (other := out.get) view (fun j hj =>
+      other_row (fun h : j = r => outside (h ▸ pre ▸ hj)))
+    refine ⟨out, r, .abs (Vector.getElem_set_self r.isLt) updated,
+      by simp [fill, ran, out], by rw [preorder, eq, pre], ?_⟩
     intro j hj
     simp only [List.mem_cons, not_or] at hj
-    exact (Function.update_of_ne hj.1 _ _).trans (keep j hj.2)
+    exact (other_row hj.1).trans (keep j hj.2)
   | app f a ihf iha =>
     obtain ⟨r, rest, rfl, length⟩ := List.length_eq_succ_iff.mp size
     obtain ⟨outside, distinct⟩ := List.nodup_cons.mp unique
@@ -169,28 +172,48 @@ theorem resolve_spec [DecidableEq Var] (free : t.fv = ∅) (closedAt : t.LcAt sc
     simp only [Term.fv, Finset.union_eq_empty] at free
     simp only [Term.LcAt, Bool.and_eq_true] at closedAt
     obtain ⟨first, i, vf, ranF, pf, kf⟩ := ihf free.1 closedAt.1 left ul
-      (List.length_take_of_le (by omega)) initial
+      (List.length_take_of_le (by omega)) (right ++ tail) initial
     obtain ⟨last, j, va, ranA, pa, ka⟩ := iha free.2 closedAt.2 right ur
-      (by simp [right, length]) first
-    let out := Function.update last r (.app i j)
-    have stable {x} (hx : x ∈ rest) : out x = last x :=
-      Function.update_of_ne (fun h : x = r => outside (h ▸ hx)) _ _
+      (by simp [right, length]) tail first
+    let out := last.set r (.app i j)
+    have stable {x} (hx : x ∈ rest) : out.get x = last.get x :=
+      other_row (fun h : x = r => outside (h ▸ hx))
     rw [← split] at stable
-    obtain ⟨fn, hf⟩ := replace (other := out) vf (by
+    obtain ⟨fn, hf⟩ := replace (other := out.get) vf (by
       rw [pf]
       exact fun x hx => (stable (List.mem_append_left _ hx)).trans
         (ka x (List.disjoint_left.mp apart hx)))
-    obtain ⟨arg, ha⟩ := replace (other := out) va (by
+    obtain ⟨arg, ha⟩ := replace (other := out.get) va (by
       rw [pa]
       exact fun x hx => stable (List.mem_append_right _ hx))
-    refine ⟨out, r, .app (Function.update_self ..) fn arg, ?_,
+    refine ⟨out, r, .app (Vector.getElem_set_self r.isLt) fn arg, ?_,
       by rw [preorder, hf, ha, pf, pa, split], ?_⟩
-    · unfold left at ranF
-      unfold right at ranA
-      simp [resolve, ranF, ranA, out]
+    · rw [← List.append_assoc, split] at ranF
+      simp [fill, ranF, ranA, out]
     intro x hx
     rw [← split, List.mem_cons, List.mem_append, not_or, not_or] at hx
-    exact (Function.update_of_ne hx.1 _ _).trans ((ka x hx.2.2).trans (kf x hx.2.1))
+    exact (other_row hx.1).trans ((ka x hx.2.2).trans (kf x hx.2.1))
+
+/-- Fill the designated rows in preorder. Return the root and the updated
+table, or fail if the indices cannot be resolved. No type information is used. -/
+def resolve (scope : List (Fin n)) (t : Term Var) (places : List (Fin n))
+    (initial : Fin n → ScopedRow n) : Option (Input n) := do
+  let (out, root, _) ← fill scope t places (Vector.ofFn initial)
+  return ⟨out.get, root⟩
+
+/-- The resolver succeeds on any well-scoped fragment with enough distinct
+row indices and preserves the table at all other addresses. -/
+theorem resolve_spec [DecidableEq Var] (free : t.fv = ∅) (closedAt : t.LcAt scope.length)
+    (places : List (Fin n)) (unique : places.Nodup) (size : places.length = Term.nodeCount t)
+    (initial : Fin n → ScopedRow n) :
+    ∃ (out : Fin n → ScopedRow n) (root : Fin n) (view : ResolvedLayout out scope root t),
+      resolve scope t places initial = some ⟨out, root⟩ ∧
+        view.preorder = places ∧ ∀ i ∉ places, out i = initial i := by
+  obtain ⟨out, root, view, ran, pre, keep⟩ := fill_spec free closedAt places unique size []
+    (Vector.ofFn initial)
+  rw [List.append_nil] at ran
+  exact ⟨_, root, view, by simp [resolve, ran], pre,
+    fun i hi => (keep i hi).trans (Vector.getElem_ofFn i.isLt)⟩
 
 end ResolvedLayout
 

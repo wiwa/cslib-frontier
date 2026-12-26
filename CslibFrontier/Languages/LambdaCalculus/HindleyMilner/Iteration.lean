@@ -10,6 +10,7 @@ module
 public import CslibFrontier.Init
 public import CslibFrontier.Languages.LambdaCalculus.HindleyMilner.Placement
 public import CslibFrontier.Languages.LambdaCalculus.HindleyMilner.Mandatory
+public import CslibFrontier.Languages.LambdaCalculus.HindleyMilner.Trim
 import CslibFrontier.Languages.LambdaCalculus.HindleyMilner.Execution
 
 /-!
@@ -112,20 +113,25 @@ the final job has no readers. -/
 @[expose] def Fits (rs : List Region) (b : ℕ) (answers : Fin rs.length → Signature) : Prop :=
   ∀ j : Fin rs.length, Demanded rs j → (answers j).trim.size ≤ b + 1
 
-/-- Compact each answer and put its root at zero. On ordered jobs with
-`Fits`, no reader can reach either fallback. -/
-def savedTable (b : ℕ) {m : ℕ} (answers : Fin m → Signature) (i : ℕ) : Slot b :=
-  if h : i < m then
-    let s := answers ⟨i, h⟩
-    if fits : s.trim.size ≤ b + 1 then Slot.save s fits else Slot.blank b
-  else Slot.blank b
+/-- Compact each answer once. Every consumer of a given definition reads
+the same stored slot, with fresh addresses supplied by its own block. -/
+def savedTable (b : ℕ) {m : ℕ} (answers : Fin m → Signature) : Vector (Slot b) m :=
+  -- A slot wraps just a function. Build the signatures first so compaction
+  -- cannot be delayed until each descriptor lookup.
+  let compact := Vector.ofFn fun j => (answers j).trim
+  compact.map fun s => if fits : s.size ≤ b + 1 then Slot.save s fits else Slot.blank b
+
+/-- Interpret a finite table on declaration numbers. With ordered jobs and
+`Fits`, neither a missing entry nor a capacity fallback can be read. -/
+def slotAt {m : ℕ} (slots : Vector (Slot b) m) (i : ℕ) : Slot b :=
+  if h : i < m then slots[i] else Slot.blank b
 
 variable {answers : Fin rs.length → Signature}
 
 theorem savedTable_get (fits : Fits rs b answers) (j : Fin rs.length)
     (use : Demanded rs j) :
-    savedTable b answers j = Slot.save (answers j) (fits j use) := by
-  simp [savedTable, j.isLt, fits j use]
+    slotAt (savedTable b answers) j = Slot.save (answers j).trim (fits j use) := by
+  simp [slotAt, savedTable, j.isLt, fits j use]
 
 /-- Tables reached from blank slots by successful solves and copies.
 Each solve may use its own row placement and memory layout. -/
@@ -138,7 +144,7 @@ inductive Snapshot (rs : List Region) (Base : Type u) {b : ℕ} : ℕ → (ℕ �
       (prev : Snapshot rs Base t table) (v : Valid rs table rows)
       (res : InferenceResult layout Base rows mem waves)
       (read : ∀ j, output layout mem (v.result j) = some (answers j))
-      (fits : Fits rs b answers) : Snapshot rs Base (t + 1) (savedTable b answers)
+      (fits : Fits rs b answers) : Snapshot rs Base (t + 1) (slotAt (savedTable b answers))
 
 variable {M w waves : ℕ} {rows : Fin n → ScopedRow n} {layout : InferenceLayout n M}
   {mem : Memory M w}
@@ -147,10 +153,11 @@ theorem Valid.saved_iff (v : Valid rs table rows)
     (res : InferenceResult layout Base rows mem waves)
     (read : ∀ j, output layout mem (v.result j) = some (answers j))
     (fits : Fits rs b answers) (j : Fin rs.length) (use : Demanded rs j) (a : Mono Base X) :
-    (savedTable b answers j).signature.Admits a ↔ Possible table (rs.get j) a := by
+    (slotAt (savedTable b answers) j).signature.Admits a ↔ Possible table (rs.get j) a := by
   obtain ⟨_, gen⟩ := output_generic res (read j)
   have accept := (output_isSome_iff _).mp (Option.isSome_of_eq_some (read j))
-  rw [savedTable_get fits j use, Slot.save_iff _ gen, ← v.at_job res accept, read]
+  rw [savedTable_get fits j use, Slot.save_iff, Signature.trim_admits_iff gen,
+    ← v.at_job res accept, read]
   simp
 
 namespace Invariant
@@ -198,7 +205,7 @@ theorem exact_at (get : rs[i]? = some r) (ready : Schedule.time rs i ≤ k + 1)
 include inv ord solved in
 theorem step {v : Valid rs table rows} (res : InferenceResult layout Base rows mem waves)
     (read : ∀ j, output layout mem (v.result j) = some (answers j))
-    (fits : Fits rs b answers) : Invariant rs db X (k + 1) (savedTable b answers) := by
+    (fits : Fits rs b answers) : Invariant rs db X (k + 1) (slotAt (savedTable b answers)) := by
   have update := v.saved_iff (X := X) res read fits
   constructor
   · intro i r get used a inst
@@ -267,7 +274,7 @@ include eq snap in
 exactly the valid combinations of outer assumptions and result type. -/
 theorem output_iff {layout : InferenceLayout (p.rowCount Δ.length b) M}
     (ready : p.levels Δ.length ≤ k + 1)
-    (res : InferenceResult layout Base (batchRows b (p.jobs Δ.length) table) mem waves) :
+    (res : InferenceResult layout Base (batchRows b (p.jobs Δ.length) table).get mem waves) :
     (∃ s, output layout mem (jobRoot b (p.jobs Δ.length) (p.lastIndex Δ.length)) = some s ∧
       s.Admits (Region.curry Δ a)) ↔ Typing (Δ.map Scheme.mono) e a := by
   have ord := plan_ordered eq
